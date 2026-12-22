@@ -19,6 +19,14 @@ from pydicom import dcmread
 from pydicom.dataset import FileDataset, FileMetaDataset
 from pydicom.uid import ExplicitVRLittleEndian, SecondaryCaptureImageStorage, generate_uid
 
+from app.ai_summary import (
+    ProviderError,
+    SummaryContext,
+    generate_summary,
+    get_summary_settings,
+    summary_status,
+)
+
 app = FastAPI(
     title="DICOM Agentic Workbench API",
     description="Synthetic DICOM workflow demo. Not for clinical use; never send PHI.",
@@ -70,6 +78,10 @@ class WorkflowResult(BaseModel):
     created_at: str
     human_review_required: bool = True
     diagnostic_output: bool = False
+    summary_mode: Literal["demo", "provider", "provider-error"] = "demo"
+    summary_provider: str = "deterministic demo"
+    summary_model: str | None = None
+    summary_error: str | None = None
     events: list[WorkflowEvent]
 
 
@@ -233,6 +245,11 @@ def health():
     }
 
 
+@app.get("/api/ai/status")
+def get_ai_status():
+    return summary_status()
+
+
 @app.get("/api/studies", response_model=list[StudySummary])
 def list_studies():
     return [_study_summary(i) for i in range(3)]
@@ -277,6 +294,59 @@ def get_slice(
 def run_workflow(study_id: str):
     index = _study_index(study_id)
     dataset = _read_instance(index)
+    context = SummaryContext(
+        modality=str(dataset.Modality),
+        image_dimensions=f"{dataset.Rows} × {dataset.Columns}",
+        slice_count=SLICE_COUNT,
+        pixel_format=f"{dataset.BitsAllocated}-bit monochrome",
+        synthetic_quality_checks="pixel payload present; 16-bit monochrome; consistent 128 × 128 dimensions",
+        synthetic_worklist_suggestion="Expedited review suggested by a synthetic queue-age rule"
+        if index == 1
+        else "Routine review suggested by a synthetic queue-age rule",
+    )
+    settings = get_summary_settings()
+    provider_status = summary_status(settings)
+    summary_mode: Literal["demo", "provider", "provider-error"] = "demo"
+    summary_provider = "deterministic demo"
+    summary_model: str | None = None
+    summary_error: str | None = None
+    summary_text = (
+        "Study metadata and workflow checks are ready for a human reviewer; "
+        "no clinical interpretation was produced."
+    )
+    summary_provenance = (
+        "Deterministic template using an allowlisted synthetic summary context; no external model or patient data."
+    )
+    if provider_status["mode"] == "provider-error":
+        summary_mode = "provider-error"
+        summary_provider = settings.provider
+        summary_model = settings.model
+        summary_error = provider_status["error"]
+        summary_text += " Configured AI summary is unavailable; deterministic fallback shown."
+        summary_provenance = (
+            f"Provider {settings.provider}, model {settings.model}; unsafe or invalid configuration rejected. "
+            "Deterministic fallback shown; human review required."
+        )
+    elif provider_status["configured"]:
+        summary_provider = settings.provider
+        summary_model = settings.model
+        try:
+            ai_summary = generate_summary(context)
+            summary_text = ai_summary.summary
+            summary_mode = "provider"
+            summary_provenance = (
+                f"OpenAI-compatible provider {settings.provider}, model {settings.model}; "
+                "strict structured output over allowlisted synthetic fields only. Human review required."
+            )
+        except ProviderError as exc:
+            summary_mode = "provider-error"
+            summary_error = str(exc)
+            summary_text += " Configured AI summary was unavailable; deterministic fallback shown."
+            summary_provenance = (
+                f"Provider {settings.provider}, model {settings.model}; summary request failed safely. "
+                "Deterministic fallback shown; human review required."
+            )
+    summary_started = time.perf_counter_ns()
     events = [
         _workflow_event(
             "intake",
@@ -313,17 +383,22 @@ def run_workflow(study_id: str):
         _workflow_event(
             "summary",
             "Workflow summary agent",
-            "complete",
-            "Study metadata and workflow checks are ready for a human reviewer; no clinical interpretation was produced.",
-            "Summarized preceding typed workflow outputs; deterministic template, no generative model.",
+            "flag" if summary_mode == "provider-error" else "complete",
+            summary_text,
+            summary_provenance,
         ),
     ]
+    events[-1].duration_ms = max(1, (time.perf_counter_ns() - summary_started) // 1_000_000)
     return WorkflowResult(
         study_id=study_id,
         run_id=f"demo-{index + 1:02d}-{int(time.time() * 1000)}",
         created_at=datetime.now(timezone.utc).isoformat(),
         human_review_required=True,
         diagnostic_output=False,
+        summary_mode=summary_mode,
+        summary_provider=summary_provider,
+        summary_model=summary_model,
+        summary_error=summary_error,
         events=events,
     )
 

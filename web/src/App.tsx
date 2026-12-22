@@ -54,6 +54,23 @@ type WorkflowEvent = {
   duration_ms: number;
 };
 
+type AiStatus = {
+  mode: "demo" | "provider-ready" | "provider" | "provider-error";
+  provider: string;
+  model: string | null;
+  configured: boolean;
+  safety_mode: string;
+  error?: string | null;
+};
+
+type WorkflowResult = {
+  summary_mode: "demo" | "provider" | "provider-error";
+  summary_provider: string;
+  summary_model: string | null;
+  summary_error: string | null;
+  events: WorkflowEvent[];
+};
+
 type MonitoringMetric = {
   id: string;
   label: string;
@@ -82,6 +99,8 @@ function App() {
   const [events, setEvents] = useState<WorkflowEvent[]>([]);
   const [monitoring, setMonitoring] = useState<Monitoring | null>(null);
   const [pacsConnected, setPacsConnected] = useState(false);
+  const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
+  const [summaryStatus, setSummaryStatus] = useState<AiStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [workflowLoading, setWorkflowLoading] = useState(false);
   const [error, setError] = useState("");
@@ -98,22 +117,25 @@ function App() {
     setLoading(true);
     setError("");
     try {
-      const [studyResponse, metricsResponse, pacsResponse] = await Promise.all([
+      const [studyResponse, metricsResponse, pacsResponse, aiResponse] = await Promise.all([
         fetch(`${API}/studies`),
         fetch(`${API}/monitoring`),
         fetch(`${API}/pacs/status`),
+        fetch(`${API}/ai/status`),
       ]);
-      if (!studyResponse.ok || !metricsResponse.ok || !pacsResponse.ok) {
+      if (!studyResponse.ok || !metricsResponse.ok || !pacsResponse.ok || !aiResponse.ok) {
         throw new Error("The demo API returned an unsuccessful response.");
       }
-      const [studyData, metricsData, pacsData] = await Promise.all([
+      const [studyData, metricsData, pacsData, aiData] = await Promise.all([
         studyResponse.json(),
         metricsResponse.json(),
         pacsResponse.json(),
+        aiResponse.json(),
       ]);
       setStudies(studyData);
       setMonitoring(metricsData);
       setPacsConnected(pacsData.connected);
+      setAiStatus(aiData);
       if (!studyData.some((study: Study) => study.study_id === selectedId)) {
         setSelectedId(studyData[0]?.study_id ?? "");
       }
@@ -131,11 +153,20 @@ function App() {
   const runWorkflow = async () => {
     setWorkflowLoading(true);
     setError("");
+    setSummaryStatus(null);
     try {
       const response = await fetch(`${API}/studies/${selectedId}/workflow`, { method: "POST" });
       if (!response.ok) throw new Error("Workflow could not be completed.");
-      const result = await response.json();
+      const result: WorkflowResult = await response.json();
       setEvents(result.events);
+      setSummaryStatus({
+        mode: result.summary_mode,
+        provider: result.summary_provider,
+        model: result.summary_model,
+        configured: result.summary_mode === "provider",
+        safety_mode: "strict",
+        error: result.summary_error,
+      });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Workflow could not be completed.");
     } finally {
@@ -195,7 +226,7 @@ function App() {
         <div className="queue-summary"><span className="queue-pulse" /> LIVE QUEUE <b>{activeStudies.toString().padStart(2, "0")}</b></div>
         <nav className="study-nav" aria-label="Synthetic study queue">
           {studies.map((study) => (
-            <button key={study.study_id} className={study.study_id === selectedId ? "study-nav-item selected" : "study-nav-item"} onClick={() => { setSelectedId(study.study_id); setSlice(6); setEvents([]); }}>
+            <button key={study.study_id} className={study.study_id === selectedId ? "study-nav-item selected" : "study-nav-item"} onClick={() => { setSelectedId(study.study_id); setSlice(6); setEvents([]); setSummaryStatus(null); }}>
               <span className="study-nav-icon"><FileImage size={16} /></span><span className="study-nav-copy"><b>{study.label}</b><small>{study.modality} · {study.age_minutes}m ago</small></span>{study.workflow_status === "Reviewed" && <Check size={14} className="review-check" />}
             </button>
           ))}
@@ -251,14 +282,15 @@ function App() {
                     <section className="panel worklist-panel">
                       <div className="panel-heading"><div><div className="section-title"><span className="panel-icon panel-icon-blue"><Activity size={16} /></span> Worklist <span className="counter-badge">{studies.length}</span></div><p>Generated phantom studies</p></div><button className="icon-btn" title="Worklist options"><MoreHorizontal size={19} /></button></div>
                       <div className="table-scroll"><table className="study-table"><thead><tr><th>STUDY</th><th>PRIORITY</th><th>STATUS</th></tr></thead><tbody>
-                        {studies.map((study) => <tr key={study.study_id} onClick={() => { setSelectedId(study.study_id); setEvents([]); }} className={study.study_id === selectedId ? "row-selected" : ""}><td><div className="study-name-cell"><span className="study-file-icon"><FileImage size={15} /></span><span><b>{study.label}</b><small>{study.patient_id}</small></span></div></td><td><span className={`priority ${study.priority === "Expedited" ? "priority-warm" : ""}`}><i />{study.priority}</span></td><td><span className={`status-badge ${study.workflow_status === "Reviewed" ? "status-done" : ""}`}>{study.workflow_status === "Reviewed" ? "Reviewed" : "Review"}</span></td></tr>)}
+                        {studies.map((study) => <tr key={study.study_id} onClick={() => { setSelectedId(study.study_id); setEvents([]); setSummaryStatus(null); }} className={study.study_id === selectedId ? "row-selected" : ""}><td><div className="study-name-cell"><span className="study-file-icon"><FileImage size={15} /></span><span><b>{study.label}</b><small>{study.patient_id}</small></span></div></td><td><span className={`priority ${study.priority === "Expedited" ? "priority-warm" : ""}`}><i />{study.priority}</span></td><td><span className={`status-badge ${study.workflow_status === "Reviewed" ? "status-done" : ""}`}>{study.workflow_status === "Reviewed" ? "Reviewed" : "Review"}</span></td></tr>)}
                       </tbody></table></div>
                       <div className="worklist-foot"><span><span className="green-dot" /> All records are synthetic</span><button onClick={() => navigate("workbench")}>View queue <ChevronRight size={14} /></button></div>
                     </section>
                   </div>
 
                   <section className="panel agents-panel">
-                    <div className="panel-heading agent-panel-heading"><div><div className="section-title"><span className="panel-icon panel-icon-purple"><Sparkles size={16} /></span> Agent workflow <span className="workflow-chip">5 STEPS</span></div><p>Bounded agents · typed outputs · full provenance</p></div><button className="button button-primary" disabled={workflowLoading || !selectedStudy} onClick={() => void runWorkflow()}>{workflowLoading ? <LoaderCircle className="spin" size={15} /> : <Play size={14} fill="currentColor" />} {workflowLoading ? "Running agents…" : events.length ? "Run again" : "Analyze workflow"}</button></div>
+                    <div className="panel-heading agent-panel-heading"><div><div className="section-title"><span className="panel-icon panel-icon-purple"><Sparkles size={16} /></span> Agent workflow <span className="workflow-chip">5 STEPS</span><span className={`ai-mode-chip ai-mode-${summaryStatus?.mode ?? aiStatus?.mode ?? "demo"}`}>{summaryStatus?.mode === "provider" ? `AI · ${summaryStatus.model ?? "PROVIDER"}` : summaryStatus?.mode === "provider-error" ? "AI · PROVIDER ERROR" : aiStatus?.mode === "provider-ready" ? `AI READY · ${aiStatus.model}` : "AI · DEMO"}</span></div><p>Bounded agents · typed outputs · full provenance</p></div><button className="button button-primary" disabled={workflowLoading || !selectedStudy} onClick={() => void runWorkflow()}>{workflowLoading ? <LoaderCircle className="spin" size={15} /> : <Play size={14} fill="currentColor" />} {workflowLoading ? "Running agents…" : events.length ? "Run again" : "Analyze workflow"}</button></div>
+                    {summaryStatus?.mode === "provider-error" && <div className="ai-error-note" role="status"><CircleHelp size={14} /><span><b>AI provider unavailable.</b> {summaryStatus.error} The deterministic summary is shown instead.</span></div>}
                     <div className="agent-track">
                       {["Intake", "Privacy", "Image QA", "Priority", "Summary"].map((step, index) => {
                         const Icon = agentIcons[index];
