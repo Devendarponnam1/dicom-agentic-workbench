@@ -3,3 +3,7 @@ uvicorn[standard]>=0.34,<1
 pydicom>=3.0,<4
 pytest>=8.3,<9
 httpx>=0.28,<1
+SQLAlchemy>=2.0,<3
+psycopg[binary]>=3.2,<4
+argon2-cffi>=23.1,<26
+PyJWT>=2.10,<3

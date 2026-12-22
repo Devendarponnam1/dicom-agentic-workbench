@@ -6,4 +6,5 @@ __pycache__/
 node_modules/
 dist/
 .env
+api/data/
 .DS_Store

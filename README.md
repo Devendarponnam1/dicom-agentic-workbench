@@ -1,42 +1,53 @@
 # DICOM Agentic Workbench
 
-**A synthetic-data PACS workflow lab for exploring safe, auditable AI-agent patterns in medical imaging.**
+An interactive synthetic DICOM workflow lab showcasing Python, healthcare data engineering, auditable AI agents, persistent application state, and reproducible machine-learning evaluation.
 
-> Portfolio/demo software only. It is not a medical device and does not diagnose, recommend treatment, or replace a qualified human. Use synthetic data only; never upload protected health information (PHI).
+> **Portfolio demo only — not for clinical use.** Every included study is generated synthetic phantom data. Do not upload real DICOM, PHI, or patient information. Agent/model outputs are workflow demonstrations, not diagnosis or treatment advice.
 
 ![DICOM Agentic Workbench dashboard](docs/screenshots/workbench.png)
-![Responsive mobile workbench](docs/screenshots/workbench-mobile.png)
+
+## Try the demo
+
+Seeded local account: **demo@arcwell.local** / **Demo-Study-2026!**. This password is for the local demo only; change the seeded credentials before sharing a deployment.
+
+1. Sign in or create a local account.
+2. Select a generated phantom study and use the grayscale viewer's slice and window/level controls.
+3. Run **Analyze workflow** to inspect five typed, provenance-labeled agent steps as events stream over an authenticated WebSocket.
+4. Mark the result reviewed to demonstrate the human checkpoint; review state and run history persist in the database.
+5. Open **Monitoring** for the generated-cohort model evaluations, confusion matrices, and feature importance.
+
+The local Vite app is served at `http://localhost:5174/`; the API and interactive docs are at `http://localhost:8001/` and `http://localhost:8001/docs`.
 
 ## What it demonstrates
 
-- **DICOM intake:** reads real, locally generated DICOM Secondary Capture instances with `pydicom`; exposes study, series, and instance metadata.
-- **Grayscale review:** displays the generated 16-bit phantom slices with adjustable window/level and slice navigation.
-- **Auditable workflow agents:** five bounded steps—intake metadata, privacy guard, image-quality rules, worklist prioritization, and a non-diagnostic workflow summary. The first four are deterministic; the optional summary agent can use an OpenAI-compatible provider. Each event records its output and provenance.
-- **Optional AI summaries:** provider-neutral structured JSON output, allowlisted synthetic-only context, configurable timeout/model, visible provider errors, and deterministic no-key fallback. No clinical advice or image-based interpretation.
-- **Human review gate:** workflow results remain suggestions until a person marks the study reviewed.
-- **Synthetic model-monitoring view:** transparent counts from a fixed, simulated cohort. These are rule-coverage indicators, not clinical accuracy or real-world performance claims.
-- **PACS connection status:** checks an optional local Orthanc endpoint; the app falls back to its generated in-memory DICOM studies if Orthanc is not running.
-- **Responsive interface:** a focused study workbench with worklist, viewer, agent trace, and monitoring dashboard.
+- **Authentication:** signup/login, Argon2 password hashes, signed 12-hour JWT in an HttpOnly/SameSite cookie, protected API routes, and account-scoped review/activity records.
+- **DICOM/PACS workflow:** `pydicom`-generated 16-bit Secondary Capture phantoms, metadata inspection, slice rendering, adjustable window/level, and optional Orthanc connectivity check.
+- **Five bounded workflow agents:** intake metadata, privacy guard, image-quality screening, synthetic worklist prioritization, and structured non-diagnostic summary. Events include status and provenance; a human review remains required.
+- **Real-time activity:** authenticated WebSocket agent-step events plus persistent run/event history in SQLite or PostgreSQL.
+- **Reproducible ML examples:** two deterministic pure-Python random forests trained on generated labels with a held-out synthetic split, persisted JSON artifacts, confusion matrices, macro metrics, and Gini feature importance. These are engineering demonstrations, not clinical or real-world performance evidence.
+- **Optional AI summaries:** provider-neutral OpenAI-compatible structured output with strict synthetic-field allowlisting and deterministic fallback. No key is required; external calls are disabled by default.
+- **Responsive React/TypeScript interface** with sign-in/sign-up, viewer, worklist, agent trace, review controls, and model monitoring.
 
 ## Architecture
 
 ```text
-React + TypeScript (Vite)
-   │ REST / PNG
-   ▼
-FastAPI ── pydicom ── in-memory synthetic DICOM phantom
-   │
-   └── optional DICOMweb status check ── Orthanc ── PostgreSQL index
-```
+React + TypeScript / Vite
+       │ same-origin REST + authenticated WebSocket
+       ▼
+FastAPI ─ pydicom ─ generated synthetic DICOM phantom studies
+   ├── SQLAlchemy ─ SQLite (default) or PostgreSQL (Compose)
+   ├── bounded agent workflow + JSON random-forest artifacts
+   └── optional OpenAI-compatible workflow-summary provider
 
-The demo API generates three small synthetic phantom studies at startup. DICOM objects are built and parsed with `pydicom`; slice pixels are encoded as grayscale PNG by the API. By default, no external model API or credentials are required.
+Optional Orthanc: separate local PACS status integration (DICOMweb enabled)
+```
 
 ## Run locally
 
-Requirements: Python 3.10+ and Node.js 20+.
+Requirements: Python 3.10+ and Node.js 20+. Run these commands from the repository root in separate terminals:
 
 ```powershell
-# Terminal 1: API
+# API and persistent SQLite database (default)
 cd api
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -44,71 +55,59 @@ python -m pip install -r requirements.txt
 Copy-Item .env.example .env
 uvicorn app.main:app --reload --env-file .env --port 8001
 
-# Terminal 2: web app
+# Frontend
 cd web
 npm install
 npm run dev
 ```
 
-Open [http://localhost:5174](http://localhost:5174). The API health check and interactive API docs are at [http://localhost:8001/api/health](http://localhost:8001/api/health) and [http://localhost:8001/docs](http://localhost:8001/docs).
+Open `http://localhost:5174/` and sign in with the demo credentials above, or create an account. SQLite state, the locally generated signing key, and model artifacts are stored under `api/data/` by default and are ignored by Git. Startup creates the schema and deterministic synthetic demo records.
 
-### Optional OpenAI-compatible workflow-summary provider
+### PostgreSQL and optional Orthanc
 
-The local deterministic summary is used unless provider calls are explicitly enabled **and** a key is supplied. Copy `api/.env.example` to `api/.env`, then set the values below. Keep `.env` private; never commit keys. The summary agent sends only a small allowlist of generated fields (modality, dimensions, slice count, pixel format, synthetic rule-check result, and synthetic worklist suggestion). It does not send patient IDs, names, DICOM UIDs, pixel data, images, or real studies.
-
-| Variable | Purpose | Default |
-|---|---|---|
-| `AI_SUMMARY_ENABLED` | Explicit opt-in (`true` to call the provider) | `false` |
-| `AI_SUMMARY_PROVIDER` | Provider adapter | `openai-compatible` |
-| `AI_SUMMARY_BASE_URL` | OpenAI-compatible API root (the app appends `/chat/completions`) | `https://api.openai.com/v1` |
-| `AI_SUMMARY_MODEL` | Model identifier accepted by your endpoint | `gpt-4o-mini` |
-| `AI_SUMMARY_API_KEY` | Secret bearer credential | empty |
-| `AI_SUMMARY_TIMEOUT_SECONDS` | Request timeout, from 1 to 60 seconds | `12` |
-| `AI_SUMMARY_SAFETY_MODE` | Must remain `strict`; other values disable provider calls | `strict` |
-| `PACS_URL` | Optional Orthanc status-check URL | `http://localhost:8042` |
-
-Restart the API after changing `.env`. Remote providers must use HTTPS; plain HTTP is accepted only for a local model running on `localhost` or loopback. The workbench shows whether the summary is in deterministic demo mode or configured provider mode. Provider timeouts, refusals, malformed structured output, or out-of-scope content are surfaced in the workflow; the deterministic summary is shown as a flagged fallback. `/api/ai/status` reports the active mode without revealing the key. An OpenAI-compatible endpoint may process request content under its own terms, so only this demo's synthetic data should ever be sent. Strict output formatting and input allowlisting are safety measures, not a clinical validation or a guarantee against model failures.
-
-## Optional local PACS stack
-
-Docker Compose starts Orthanc with its PostgreSQL index plugin and a local PostgreSQL database:
+Docker Compose starts a dedicated application PostgreSQL database on host port `5433`, plus the separate Orthanc PostgreSQL index and Orthanc/DICOMweb service:
 
 ```powershell
 docker compose up -d
 ```
 
-Orthanc is available at [http://localhost:8042](http://localhost:8042); DICOMweb is served under `/dicom-web/`. The demo API checks the Orthanc system endpoint at `http://localhost:8042`. The synthetic worklist remains available regardless of PACS status; this portfolio demo does **not** automatically store or forward studies to Orthanc.
+To use PostgreSQL for application accounts/studies/activity, set this in `api/.env` and restart the API:
 
-The Compose credentials are deliberately local-development defaults. Do not expose these services to a network, use these defaults for deployment, or put patient data into this demo. For any real environment, configure access control, TLS, secrets, audit retention, backup/recovery, and institutional privacy/security review.
+```dotenv
+DATABASE_URL=postgresql+psycopg://workbench:local-demo-only@localhost:5433/workbench
+```
 
-## Demo walkthrough
+The Compose passwords and disabled Orthanc authentication are local-demo settings only; do not expose this stack or use it for patient data. Orthanc is at `http://localhost:8042`, and its DICOMweb endpoint is `/dicom-web/`. The app currently checks Orthanc availability but does not ingest, store, or forward workbench studies to it. Docker/Orthanc are optional; SQLite/mock synthetic studies are the default.
 
-1. Select one of the clearly labeled synthetic phantom studies.
-2. Move through slices and adjust window/level to inspect the generated grayscale volume.
-3. Run **Analyze workflow** and review each agent's bounded output and provenance.
-4. Mark the result reviewed to demonstrate the human checkpoint.
-5. Open **Monitoring** to inspect the simulated rule-coverage cohort and its caveats.
+## Optional OpenAI-compatible summary
 
-## Checks
+In `api/.env`, set `AI_SUMMARY_ENABLED=true`, `AI_SUMMARY_API_KEY`, and `AI_SUMMARY_MODEL` to enable provider calls. The default is disabled and deterministic. Configure `AI_SUMMARY_PROVIDER`, `AI_SUMMARY_BASE_URL`, `AI_SUMMARY_TIMEOUT_SECONDS` (1–60), and keep `AI_SUMMARY_SAFETY_MODE=strict`. Remote endpoints require HTTPS; local loopback model servers may use HTTP.
+
+Only allowlisted generated workflow metadata is sent: modality, image dimensions, slice count, pixel format, synthetic quality result, and synthetic worklist suggestion. No patient IDs, names, DICOM UIDs, pixel data, images, or real studies are provided to the summary provider. Provider failures or out-of-scope output are surfaced and fall back to a deterministic summary. Structured output and allowlisting reduce risk but do not validate clinical use or guarantee model behavior.
+
+## Configuration and tests
+
+See [`api/.env.example`](api/.env.example) for database, demo-account, cookie, PACS, and optional AI settings. Set a unique `APP_SECRET_KEY` (at least 32 characters) and `COOKIE_SECURE=true` behind HTTPS for any shared deployment. The local demo account is seeded only when it does not already exist.
 
 ```powershell
-# API tests (from api/)
-python -m pytest
+# Backend tests
+cd api
+python -m pytest tests -q
 
-# Frontend checks (from web/)
-npm run typecheck
+# Frontend typecheck and production build
+cd web
 npm run build
 ```
 
 ## Safety and limitations
 
-- All included records and image pixels are generated synthetic phantoms; they do not represent patients or clinical images.
-- The four intake/privacy/quality/priority agent steps are deterministic workflow demonstrations. The optional generative summary may paraphrase only allowlisted synthetic workflow metadata; it must not interpret images, infer disease, provide a diagnosis, or suggest treatment.
-- The privacy step checks a limited set of DICOM identity fields in the synthetic study; it is not a validated de-identification service.
-- Image-quality checks are simple metadata/pixel rules, not a validated quality model.
-- The monitoring cohort and values are fixed synthetic examples, not measured clinical performance, model accuracy, or evidence of fitness for clinical use.
-- Human review is required. Do not use this software for clinical decisions or enter real PHI.
+- Generated phantoms are geometric calibration patterns, not anatomy or patient images.
+- Privacy, quality, prioritization, and summary agents demonstrate bounded workflow orchestration; they are not validated medical algorithms.
+- ML labels and test examples are generated from the same synthetic rules used to define the demo tasks; reported scores are not clinical accuracy or evidence of generalization.
+- The database uses startup schema creation (`create_all`), not a versioned production migration framework.
+- Orthanc integration is a connectivity check only. No real PACS ingest, DICOMweb query/store, or clinical integration is implemented.
+- Use synthetic data only. Require independent security, privacy, and clinical validation before considering any real-world adaptation.
 
 ## Skills demonstrated
 
-Python, FastAPI, typed API contracts, DICOM parsing with pydicom, grayscale pixel rendering, React, TypeScript, responsive product UI, REST integration, deterministic agent orchestration, event provenance, human-in-the-loop review, synthetic evaluation design, automated tests, and containerized PACS/database architecture.
+Python, FastAPI, SQLAlchemy, Argon2/JWT authentication, PostgreSQL/SQLite persistence, pydicom, DICOM grayscale rendering, React, TypeScript, WebSockets, bounded AI-agent orchestration, model training/evaluation, provenance, human-in-the-loop workflows, automated tests, and containerized infrastructure.

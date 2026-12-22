@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import "./auth.css";
 import {
   Activity,
   ArrowDownRight,
@@ -87,10 +88,31 @@ type Monitoring = {
   caveat: string;
 };
 
+type ModelEvaluation = {
+  version: string;
+  task: string;
+  algorithm: string;
+  dataset_label: string;
+  sample_count: number;
+  train_count: number;
+  test_count: number;
+  metrics: { accuracy: number; precision_macro: number; recall_macro: number; f1_macro: number };
+  feature_importance: { feature: string; importance: number }[];
+  confusion_matrix: number[][];
+  caveat: string;
+};
+
+type Account = { id: string; full_name: string; email: string };
+
 const API = "/api";
 const agentIcons = [Database, Fingerprint, ScanLine, Gauge, BookOpenCheck];
 
 function App() {
+  const [account, setAccount] = useState<Account | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authMode, setAuthMode] = useState<"login" | "signup">("login");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState("");
   const [studies, setStudies] = useState<Study[]>([]);
   const [selectedId, setSelectedId] = useState("phantom-01");
   const [slice, setSlice] = useState(6);
@@ -98,6 +120,7 @@ function App() {
   const [windowLevel, setWindowLevel] = useState(32768);
   const [events, setEvents] = useState<WorkflowEvent[]>([]);
   const [monitoring, setMonitoring] = useState<Monitoring | null>(null);
+  const [modelEvaluations, setModelEvaluations] = useState<ModelEvaluation[]>([]);
   const [pacsConnected, setPacsConnected] = useState(false);
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
   const [summaryStatus, setSummaryStatus] = useState<AiStatus | null>(null);
@@ -117,25 +140,28 @@ function App() {
     setLoading(true);
     setError("");
     try {
-      const [studyResponse, metricsResponse, pacsResponse, aiResponse] = await Promise.all([
-        fetch(`${API}/studies`),
-        fetch(`${API}/monitoring`),
-        fetch(`${API}/pacs/status`),
-        fetch(`${API}/ai/status`),
+      const [studyResponse, metricsResponse, pacsResponse, aiResponse, modelResponse] = await Promise.all([
+        fetch(`${API}/studies`, { credentials: "same-origin" }),
+        fetch(`${API}/monitoring`, { credentials: "same-origin" }),
+        fetch(`${API}/pacs/status`, { credentials: "same-origin" }),
+        fetch(`${API}/ai/status`, { credentials: "same-origin" }),
+        fetch(`${API}/ml/evaluations`, { credentials: "same-origin" }),
       ]);
-      if (!studyResponse.ok || !metricsResponse.ok || !pacsResponse.ok || !aiResponse.ok) {
+      if (!studyResponse.ok || !metricsResponse.ok || !pacsResponse.ok || !aiResponse.ok || !modelResponse.ok) {
         throw new Error("The demo API returned an unsuccessful response.");
       }
-      const [studyData, metricsData, pacsData, aiData] = await Promise.all([
+      const [studyData, metricsData, pacsData, aiData, modelData] = await Promise.all([
         studyResponse.json(),
         metricsResponse.json(),
         pacsResponse.json(),
         aiResponse.json(),
+        modelResponse.json(),
       ]);
       setStudies(studyData);
       setMonitoring(metricsData);
       setPacsConnected(pacsData.connected);
       setAiStatus(aiData);
+      setModelEvaluations(modelData.evaluations);
       if (!studyData.some((study: Study) => study.study_id === selectedId)) {
         setSelectedId(studyData[0]?.study_id ?? "");
       }
@@ -147,8 +173,94 @@ function App() {
   }, [selectedId]);
 
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    let active = true;
+    fetch(`${API}/auth/me`, { credentials: "same-origin" })
+      .then(async (response) => response.ok ? response.json() : null)
+      .then((user: Account | null) => {
+        if (active) setAccount(user);
+      })
+      .catch(() => {
+        if (active) setAccount(null);
+      })
+      .finally(() => {
+        if (active) setAuthReady(true);
+      });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (account) void refresh();
+  }, [account, refresh]);
+
+  useEffect(() => {
+    if (!account) return;
+    const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const socket = new WebSocket(`${scheme}//${window.location.host}/api/ws/agents`);
+    socket.onmessage = (message) => {
+      const update = JSON.parse(message.data) as {
+        type: string;
+        study_id?: string;
+        event?: WorkflowEvent;
+      };
+      if (update.study_id && update.study_id !== selectedId) return;
+      if (update.type === "run_started") {
+        setEvents([]);
+        setWorkflowLoading(true);
+      } else if (update.type === "agent_step" && update.event) {
+        setEvents((current) => [
+          ...current.filter((item) => item.step_id !== update.event?.step_id),
+          update.event as WorkflowEvent,
+        ]);
+      } else if (update.type === "run_completed") {
+        setWorkflowLoading(false);
+      }
+    };
+    return () => socket.close();
+  }, [account, selectedId]);
+
+  const submitAuth = async (form: FormData) => {
+    setAuthBusy(true);
+    setAuthError("");
+    const payload = {
+      email: String(form.get("email") ?? ""),
+      password: String(form.get("password") ?? ""),
+      ...(authMode === "signup" ? { full_name: String(form.get("full_name") ?? "") } : {}),
+    };
+    if (authMode === "signup" && form.get("password") !== form.get("confirm_password")) {
+      setAuthError("The passwords do not match.");
+      setAuthBusy(false);
+      return;
+    }
+    try {
+      const response = await fetch(`${API}/auth/${authMode}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify(payload),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail ?? "Sign-in failed.");
+      setAccount(result as Account);
+    } catch (cause) {
+      setAuthError(cause instanceof Error ? cause.message : "Could not sign in.");
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const signOut = async () => {
+    await fetch(`${API}/auth/logout`, { method: "POST", credentials: "same-origin" });
+    setAccount(null);
+    setStudies([]);
+    setEvents([]);
+  };
+
+  if (!authReady) {
+    return <div className="auth-loading"><Activity size={21} /> Preparing secure demo workspace…</div>;
+  }
+  if (!account) {
+    return <AuthScreen mode={authMode} setMode={setAuthMode} busy={authBusy} error={authError} onSubmit={submitAuth} />;
+  }
 
   const runWorkflow = async () => {
     setWorkflowLoading(true);
@@ -234,7 +346,7 @@ function App() {
         </nav>
         <div className="sidebar-bottom">
           <div className="privacy-card"><div className="privacy-icon"><Shield size={16} /></div><div><b>Privacy-first demo</b><span>Synthetic data only</span></div><BadgeCheck size={15} /></div>
-          <button className="profile-button"><span className="profile-avatar">JD</span><span><b>Jordan Davis</b><small>Research analyst</small></span><MoreHorizontal size={18} /></button>
+          <button className="profile-button" onClick={() => void signOut()} title="Sign out"><span className="profile-avatar">{account.full_name.split(/\s+/).map((part) => part[0]).slice(0, 2).join("").toUpperCase()}</span><span><b>{account.full_name}</b><small>{account.email} · Sign out</small></span><MoreHorizontal size={18} /></button>
         </div>
       </aside>
 
@@ -310,15 +422,55 @@ function App() {
                   <div className="monitoring-summary"><div className="cohort-icon"><Database size={17} /></div><div><small>{monitoring.cohort_label}</small><b>{monitoring.cohort_size} <span>generated records</span></b></div><div className="monitoring-note"><Shield size={14} /> No real patient data</div></div>
                   <div className="metric-grid">{monitoring.metrics.map((metric, index) => <div className="metric-card" key={metric.id}><div className="metric-top"><span>{metric.label}</span><span className={`metric-trend ${index === 1 ? "trend-down" : ""}`}>{index === 1 ? <ArrowDownRight size={14} /> : <ArrowUpRight size={14} />} {index === 1 ? "rule coverage" : "cohort count"}</span></div><div className="metric-value">{metric.value_percent.toFixed(1)}<span>%</span></div><div className="metric-bar"><span style={{ width: `${metric.value_percent}%` }} /></div><div className="metric-explain">{metric.numerator} of {metric.denominator} · {metric.explanation}</div></div>)}</div>
                   <div className="monitoring-caveat"><CircleHelp size={14} />{monitoring.caveat}</div>
+                  <div className="model-evaluation-grid">
+                    {modelEvaluations.map((model) => (
+                      <article className="model-evaluation" key={model.version}>
+                        <div className="model-title"><span><b>{model.task}</b><small>{model.algorithm} · {model.version}</small></span><span className="model-score">{(model.metrics.f1_macro * 100).toFixed(1)}<small>macro F1</small></span></div>
+                        <p>{model.dataset_label} · {model.train_count} train / {model.test_count} held-out synthetic samples</p>
+                        <div className="model-features"><b>Gini impurity feature importance</b>{model.feature_importance.slice(0, 4).map((item) => <span key={item.feature}>{item.feature}<i><em style={{ width: `${item.importance * 100}%` }} /></i><small>{(item.importance * 100).toFixed(0)}%</small></span>)}</div>
+                        <div className="model-caveat">Confusion matrix [actual × predicted]: {model.confusion_matrix.map((row) => row.join(" / ")).join(" · ")}. {model.caveat}</div>
+                      </article>
+                    ))}
+                  </div>
                 </> : <div className="loading-inline"><LoaderCircle className="spin" size={16} /> Loading synthetic metrics…</div>}
               </section>
 
-              <footer className="page-footer"><span>ARCWELL <b>·</b> DICOM AGENTIC WORKBENCH</span><span>Research demo <i /> Not for clinical use</span><button onClick={() => window.open("http://localhost:8000/docs", "_blank", "noopener,noreferrer")}><BookOpenCheck size={13} /> API docs</button></footer>
+              <footer className="page-footer"><span>ARCWELL <b>·</b> DICOM AGENTIC WORKBENCH</span><span>Research demo <i /> Not for clinical use</span><button onClick={() => window.open("http://localhost:8001/docs", "_blank", "noopener,noreferrer")}><BookOpenCheck size={13} /> API docs</button></footer>
             </>
           )}
         </div>
       </main>
     </div>
+  );
+}
+
+function AuthScreen({ mode, setMode, busy, error, onSubmit }: {
+  mode: "login" | "signup";
+  setMode: (mode: "login" | "signup") => void;
+  busy: boolean;
+  error: string;
+  onSubmit: (form: FormData) => void;
+}) {
+  return (
+    <main className="auth-screen">
+      <section className="auth-card">
+        <div className="auth-brand"><span className="brand-mark"><Activity size={19} /></span><span><b>arcwell</b><small>IMAGING INTELLIGENCE</small></span></div>
+        <div className="auth-kicker"><Shield size={14} /> PRIVATE SYNTHETIC WORKSPACE</div>
+        <h1>{mode === "login" ? "Welcome back" : "Create your workspace"}</h1>
+        <p>Explore auditable AI-agent workflows on generated DICOM phantom studies.</p>
+        {error && <div className="auth-error" role="alert">{error}</div>}
+        <form onSubmit={(event) => { event.preventDefault(); void onSubmit(new FormData(event.currentTarget)); }} className="auth-form">
+          {mode === "signup" && <label>Full name<input name="full_name" autoComplete="name" minLength={2} maxLength={80} required placeholder="Avery Example" /></label>}
+          <label>Email address<input name="email" type="email" autoComplete="email" required placeholder="you@example.com" /></label>
+          <label>Password<input name="password" type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} minLength={mode === "signup" ? 12 : 1} required placeholder={mode === "signup" ? "At least 12 characters" : "Your password"} /></label>
+          {mode === "signup" && <label>Confirm password<input name="confirm_password" type="password" autoComplete="new-password" minLength={12} required placeholder="Enter your password again" /></label>}
+          <button className="auth-submit" disabled={busy}>{busy ? "Please wait…" : mode === "login" ? "Sign in securely" : "Create account"}</button>
+        </form>
+        <button className="auth-switch" onClick={() => setMode(mode === "login" ? "signup" : "login")}>{mode === "login" ? "New here? Create an account" : "Already have an account? Sign in"}</button>
+        <div className="demo-credentials"><b>Demo account</b><span>demo@arcwell.local</span><code>Demo-Study-2026!</code></div>
+        <div className="auth-safety"><LockKeyhole size={14} /> Synthetic data only · Not for clinical use</div>
+      </section>
+    </main>
   );
 }
 
