@@ -1,0 +1,13 @@
+.study-meta-row .series-field {
+  display: grid;
+  gap: 3px;
+}
+
+@media (max-width: 680px) {
+  .stat-trend {
+    top: 12px;
+    right: 8px;
+    bottom: auto;
+    left: auto;
+  }
+}
